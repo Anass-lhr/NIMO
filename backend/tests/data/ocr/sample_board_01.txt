@@ -1,0 +1,9 @@
+Chapitre 3 : Algorithmique des Graphes
+1. Définitions
+Un graphe G = (V, E) est composé d'un ensemble de sommets V et d'arêtes E.
+- Ordre du graphe : |V| = n
+- Taille du graphe : |E| = m
+
+2. Parcours en Largeur (BFS)
+File FIFO, complexité en temps : O(V + E)
+NIMO: resume

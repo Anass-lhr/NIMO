@@ -1,0 +1,3 @@
+NIMO: resume
+Introduction aux graphes
+G = (V, E)

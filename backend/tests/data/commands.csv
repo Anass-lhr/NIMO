@@ -1,0 +1,41 @@
+line,is_command,expected_verb,expected_arg
+NIMO: résume,true,résume,
+NIMO: resume,true,résume,
+nimo: résume,true,résume,
+NIMO : résume,true,résume,
+N1MO: résume,true,résume,
+NIM0: résume,true,résume,
+NIMO: pdf,true,pdf,
+NIMO: PDF,true,pdf,
+NIMO : pdf,true,pdf,
+NlMO: pdf,true,pdf,
+NIMO: explique la complexité,true,explique,la complexité
+NIMO: explique graphe connexe,true,explique,graphe connexe
+NIMO: question c'est quoi un arbre,true,question,c'est quoi un arbre
+NIMO: explique algorithme de Dijkstra,true,explique,algorithme de Dijkstra
+NIMO: resume ce chapitre,true,résume,ce chapitre
+NIMO: génère pdf,true,pdf,
+NIMO : explique O(n log n),true,explique,O(n log n)
+N1MO: question quelle est la formule,true,question,quelle est la formule
+nimo : pdf s'il vous plait,true,pdf,
+NIMO: resume le cours,true,résume,le cours
+Voici un résumé du cours,false,,
+Le mot résumé apparaît ici,false,,
+Algorithme de Dijkstra : O(E + V log V),false,,
+Chapitre 1 : Introduction aux graphes,false,,
+Définition : un arbre est un graphe connexe sans cycle,false,,
+Exercice 2 : calculer la matrice d'adjacence,false,,
+Pour le prochain cours faire le résumé,false,,
+Ce document est au format PDF,false,,
+Soit un graphe G = (V, E) orienté,false,,
+f(x) = x^2 + 2x + 1,false,,
+Attention à ne pas confondre avec NIMO,false,,
+NIMO est un assistant pédagogique,false,,
+Note pour les étudiants : réviser le PDF,false,,
+Exemple : soit A une matrice carrée,false,,
+Propriété : tout sous-graphe induit,false,,
+Calculer la dérivée de f'(x),false,,
+Complexité spatiale : O(1),false,,
+Théorème de Pythagore : a^2 + b^2 = c^2,false,,
+Le professeur pose une question,false,,
+Poser une question à la fin du cours,false,,
