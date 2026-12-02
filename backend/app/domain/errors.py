@@ -19,3 +19,19 @@ class LlmError(DomainError):
 
 class CameraError(DomainError):
     """Raised when camera connection or reading fails."""
+
+
+class AuthenticationError(DomainError):
+    """Raised when user credentials or session tokens are invalid."""
+
+
+class AuthorizationError(DomainError):
+    """Raised when a user lacks permission for an operation."""
+
+
+class UserAlreadyExistsError(DomainError):
+    """Raised when creating a user with a duplicate email or matricule."""
+
+
+class ValidationError(DomainError):
+    """Raised when domain entity validation fails."""

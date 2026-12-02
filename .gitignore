@@ -32,15 +32,21 @@ htmlcov/
 
 # Environment & Secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
 *.local
 
-# Runtime Data
+# Runtime Data & Private Datasets
 data/*
 !data/.gitkeep
-!data/eval/
 data/pdf/*
 data/audio/*
 data/debug/*
+data/videos/*
+dataset/
+.git_backup/
 *.db
 *.sqlite3
 

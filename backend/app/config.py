@@ -26,10 +26,16 @@ class Settings(BaseSettings):
     CAMERA_FPS: int = 30
 
     # Persistence & Storage
-    DATABASE_URL: str = "sqlite:///./data/nimo.db"
+    DATABASE_URL: str = "postgresql+psycopg://postgres:CHANGE_ME@localhost:5432/nimo"
     DATA_DIR: Path = Path("./data")
     STORE_FRAMES: bool = False
     DEBUG_VISION: bool = False
+
+    # Authentication & RBAC
+    AUTH_SECRET_KEY: str = "CHANGE_ME_SET_IN_ENV"
+    AUTH_TOKEN_EXPIRE_HOURS: int = 24
+    DEFAULT_ADMIN_EMAIL: str = "admin@nimo.edu"
+    DEFAULT_ADMIN_PASSWORD: str = "CHANGE_ME_SET_IN_ENV"
 
     # Vision & Gating
     VISION_FPS: int = 3
@@ -58,6 +64,7 @@ class Settings(BaseSettings):
 
     # OCR & AI
     OCR_ENGINE: str = "vision_llm"
+    AUTO_OCR_ENABLED: bool = True
     OCR_TIMEOUT_S: int = 20
     LLM_TIMEOUT_S: int = 30
     API_RETRIES: int = 2
@@ -67,7 +74,7 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str | None = None
     OPENAI_API_KEY: str | None = None
     ANTHROPIC_API_KEY: str | None = None
-    LLM_MODEL: str = "gemini-2.0-flash"
+    LLM_MODEL: str = "gemini-3.1-flash-lite"
 
 
 settings = Settings()

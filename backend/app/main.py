@@ -5,7 +5,10 @@ from pathlib import Path
 
 from app.config import settings
 from app.container import container
+from app.presentation.api.auth import router as auth_router
+from app.presentation.api.classes import router as classes_router
 from app.presentation.api.health import router as health_router
+from app.presentation.api.seances import router as seances_router
 from app.presentation.api.sessions import router as sessions_router
 from app.presentation.api.video import router as video_router
 from fastapi import FastAPI
@@ -20,6 +23,7 @@ async def lifespan(app: FastAPI):
     (settings.DATA_DIR / "pdf").mkdir(parents=True, exist_ok=True)
     (settings.DATA_DIR / "audio").mkdir(parents=True, exist_ok=True)
     (settings.DATA_DIR / "debug").mkdir(parents=True, exist_ok=True)
+    (settings.DATA_DIR / "videos").mkdir(parents=True, exist_ok=True)
 
     container.startup()
     yield
@@ -44,6 +48,9 @@ def create_app() -> FastAPI:
 
     # Mount API routers
     app.include_router(health_router)
+    app.include_router(auth_router)
+    app.include_router(classes_router)
+    app.include_router(seances_router)
     app.include_router(video_router)
     app.include_router(sessions_router)
 

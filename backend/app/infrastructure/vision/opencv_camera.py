@@ -1,9 +1,11 @@
 """OpenCV Camera capture engine with auto-reconnection and latest-frame buffering."""
 
 import logging
+import socket
 import threading
 import time
 from datetime import datetime
+from urllib.parse import urlparse
 
 import cv2
 from app.domain.value_objects.camera import CameraState, CameraStatus
@@ -29,6 +31,7 @@ class OpenCvCamera:
         self._target_fps = target_fps
         self._reconnect_delay_s = reconnect_delay_s
         self._max_reconnect_delay_s = max_reconnect_delay_s
+        self._connect_timeout_s: float = 1.5
 
         self._lock = threading.Lock()
         self._latest_bgr: cv2.typing.MatLike | None = None
@@ -42,14 +45,18 @@ class OpenCvCamera:
 
         self._running = False
         self._thread: threading.Thread | None = None
+        self._wake_event = threading.Event()
 
     def start(self) -> None:
-        """Start the background capture thread."""
+        """Start the background capture thread (idempotent)."""
         with self._lock:
             if self._running:
+                self._wake_event.set()
                 return
             self._running = True
             self._state = CameraState.RECONNECTING
+            self._error_message = None
+            self._wake_event.clear()
 
         self._thread = threading.Thread(
             target=self._capture_loop, name="OpenCvCameraThread", daemon=True
@@ -57,11 +64,21 @@ class OpenCvCamera:
         self._thread.start()
         logger.info(f"OpenCvCamera thread started for source: {self._source}")
 
+    def retry_now(self) -> None:
+        """Start capture if stopped, or wake the reconnect loop immediately."""
+        with self._lock:
+            running = self._running
+        if not running:
+            self.start()
+            return
+        self._wake_event.set()
+
     def stop(self) -> None:
         """Stop the background capture thread and release the camera."""
         with self._lock:
             self._running = False
             self._state = CameraState.STOPPED
+            self._wake_event.set()
 
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
@@ -92,6 +109,23 @@ class OpenCvCamera:
                 error_message=self._error_message,
             )
 
+    def _is_network_source_reachable(self, src: str) -> bool:
+        """Fast TCP reachability check so offline IP cameras fail in <=1.5s instead of blocking."""
+        lower = src.lower()
+        if not lower.startswith(("http://", "https://", "rtsp://")):
+            return True
+        parsed = urlparse(src)
+        host = parsed.hostname
+        if not host:
+            return False
+        default_port = 443 if parsed.scheme.lower() == "https" else 554 if parsed.scheme.lower() == "rtsp" else 80
+        port = parsed.port or default_port
+        try:
+            with socket.create_connection((host, port), timeout=self._connect_timeout_s):
+                return True
+        except OSError:
+            return False
+
     def _open_capture(self) -> cv2.VideoCapture | None:
         src = self._source
         if isinstance(src, str) and src.isdigit():
@@ -102,6 +136,8 @@ class OpenCvCamera:
             if not cap.isOpened():
                 cap = cv2.VideoCapture(src)
         else:
+            if not self._is_network_source_reachable(src):
+                return None
             cap = cv2.VideoCapture(src)
 
         if cap.isOpened():
@@ -111,6 +147,7 @@ class OpenCvCamera:
 
     def _capture_loop(self) -> None:
         backoff = self._reconnect_delay_s
+        had_failure = False
 
         while self._running:
             logger.info(f"Attempting to open camera: {self._source}")
@@ -119,13 +156,19 @@ class OpenCvCamera:
             if cap is None:
                 with self._lock:
                     self._state = CameraState.RECONNECTING
-                    self._error_message = f"Unable to open camera: {self._source}"
-                logger.warning(f"Failed to open camera. Retrying in {backoff:.1f}s...")
-                time.sleep(backoff)
+                    self._error_message = f"Caméra non disponible ({self._source})"
+                if not had_failure:
+                    logger.warning("Camera unavailable (%s). Retrying in background...", self._source)
+                    had_failure = True
+                else:
+                    logger.debug("Camera still unavailable (%s). Retrying in %.1fs...", self._source, backoff)
+                self._wake_event.wait(timeout=backoff)
+                self._wake_event.clear()
                 backoff = min(backoff * 1.5, self._max_reconnect_delay_s)
                 continue
 
             # Connected successfully
+            had_failure = False
             backoff = self._reconnect_delay_s
             with self._lock:
                 self._state = CameraState.CONNECTED
@@ -167,6 +210,8 @@ class OpenCvCamera:
 
             cap.release()
             with self._lock:
-                self._state = CameraState.RECONNECTING
-                self._error_message = "Camera stream disconnected. Reconnecting..."
-            time.sleep(1.0)
+                if self._running:
+                    self._state = CameraState.RECONNECTING
+                    self._error_message = f"Caméra déconnectée ({self._source}). Reconnexion..."
+            self._wake_event.wait(timeout=1.0)
+            self._wake_event.clear()

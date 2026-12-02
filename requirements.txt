@@ -6,6 +6,8 @@ python-multipart>=0.0.12
 
 # Database & persistence
 sqlalchemy>=2.0.36
+psycopg[binary]>=3.2.0
+pgvector>=0.3.6
 
 # Computer vision & image processing
 opencv-python-headless>=4.10.0.84

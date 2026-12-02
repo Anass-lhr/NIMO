@@ -33,11 +33,11 @@ class VisionLlmOcr:
     def __init__(
         self,
         api_key: str | None = None,
-        model: str = "gemini-2.0-flash",
+        model: str = "gemini-3.1-flash-lite",
         timeout_s: float = 20.0,
         max_retries: int = 2,
     ):
-        self._api_key = api_key
+        self._api_key = api_key.strip().strip("\"'") if api_key else None
         self._model = model
         self._timeout_s = timeout_s
         self._max_retries = max_retries
@@ -74,7 +74,7 @@ class VisionLlmOcr:
 
         b64_image = base64.b64encode(image.jpeg_bytes).decode("utf-8")
         models_to_try = [self._model]
-        for fallback in ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]:
+        for fallback in ["gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-2.5-flash"]:
             if fallback not in models_to_try:
                 models_to_try.append(fallback)
 
@@ -110,7 +110,7 @@ class VisionLlmOcr:
                 try:
                     with httpx.Client(timeout=self._timeout_s) as client:
                         resp = client.post(url, json=payload)
-                        if resp.status_code in (404, 503) and current_model != models_to_try[-1]:
+                        if resp.status_code in (404, 429, 503) and current_model != models_to_try[-1]:
                             logger.warning(
                                 f"Model {current_model} returned HTTP {resp.status_code}. "
                                 "Switching to fallback model..."
@@ -147,9 +147,12 @@ class VisionLlmOcr:
                                 )
                             )
 
+                        clean_raw_text = "\n".join(
+                            line.text for line in domain_lines if line.text
+                        )
                         return OcrResult(
                             lines=domain_lines,
-                            raw_text=raw_text,
+                            raw_text=clean_raw_text,
                             engine=f"gemini ({current_model})",
                             duration_s=duration,
                             created_at=datetime.now(),
