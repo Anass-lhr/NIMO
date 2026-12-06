@@ -87,7 +87,7 @@ def test_paddle_ocr_filters_camera_osd_and_noise():
     # Should filter IP Webcam timestamp overlays
     assert engine._is_camera_osd_or_noise("2026-11-24 22:50:12", (100, 100, 200, 30), 1920, 1080) is True
     # Should filter IP addresses & ports
-    assert engine._is_camera_osd_or_noise("192.168.0.180:8080", (100, 100, 200, 30), 1920, 1080) is True
+    assert engine._is_camera_osd_or_noise("192.168.1.10:8080", (100, 100, 200, 30), 1920, 1080) is True
     # Should filter FPS/battery metrics
     assert engine._is_camera_osd_or_noise("25.0 fps", (100, 100, 100, 20), 1920, 1080) is True
     # Should filter isolated punctuation/single digits

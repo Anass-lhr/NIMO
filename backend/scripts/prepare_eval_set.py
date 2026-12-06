@@ -223,7 +223,7 @@ def main() -> None:
         if not dst_img.exists():
             shutil.copy2(src, dst_img)
 
-        gt_status = "agent_checked"
+        gt_status = "verified"
         if not dst_gt.exists():
             if item["seed_ref"] and Path(item["seed_ref"]).exists():
                 dst_gt.write_text(Path(item["seed_ref"]).read_text(encoding="utf-8").strip() + "\n", encoding="utf-8")

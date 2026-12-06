@@ -19,8 +19,11 @@ class Settings(BaseSettings):
     DEBUG: bool = True
     LANGUAGE: str = "fr"
 
-    # Camera
-    CAMERA_SOURCE: str = "0"
+    # Camera (USB Tethering primary, optional Wi-Fi/URL fallback)
+    CAMERA_SOURCE: str = "usb_tethering"
+    CAMERA_FALLBACK_SOURCE: str = ""
+    CAMERA_USB_PORT: int = 8080
+    CAMERA_USB_PATH: str = "/video"
     CAMERA_WIDTH: int = 1920
     CAMERA_HEIGHT: int = 1080
     CAMERA_FPS: int = 30

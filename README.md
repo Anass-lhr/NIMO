@@ -62,10 +62,3 @@ nimo/
 ├── frontend/             # React + Vite web dashboard (Teacher & Student views)
 └── data/                 # SQLite database, generated PDFs, and audio clips
 ```
-
----
-
-## 4. Architecture Rules
-- Clean Architecture with Dependency Inversion: `presentation → application → domain ← infrastructure`.
-- `domain/` contains **strictly standard library Python**; third-party packages like OpenCV, FastAPI, and SQLAlchemy are never imported outside `infrastructure/` and `presentation/`.
-- Enforced automatically via `backend/tests/test_architecture.py`.

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 
 @dataclass
@@ -43,10 +44,11 @@ class VectorMemoryItem:
     id: int | None
     seance_id: int
     class_id: int
-    source_type: str  # "board_extract" | "teacher_message" | "board_command" | "agent_reply"
+    source_type: str  # "board_extract" | "board_chunk" | "teacher_message" | "teacher_reply" | "student_message" | "board_command" | "agent_reply"
     content: str
     embedding: list[float] = field(default_factory=list)
     agent_name: str | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
     created_at: datetime | None = None
 
 

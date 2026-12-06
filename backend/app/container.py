@@ -16,6 +16,7 @@ from app.config import settings
 from app.infrastructure.ai.gemini_client import GeminiTextClient
 from app.infrastructure.ai.gemini_embeddings import GeminiEmbeddingClient
 from app.infrastructure.auth.security import Hs256TokenService, ScryptPasswordHasher
+from app.infrastructure.files.attachment_extractor import MultiFormatAttachmentExtractor
 from app.infrastructure.ocr.paddle_ocr import PaddleOcrEngine
 from app.infrastructure.ocr.vision_llm_ocr import VisionLlmOcr
 from app.infrastructure.pdf.summary_pdf import ReportLabPdfExporter
@@ -60,6 +61,9 @@ class Container:
         self.camera = OpenCvCamera(
             source=settings.CAMERA_SOURCE,
             target_fps=settings.CAMERA_FPS,
+            fallback_source=settings.CAMERA_FALLBACK_SOURCE,
+            usb_port=settings.CAMERA_USB_PORT,
+            usb_path=settings.CAMERA_USB_PATH,
         )
         self.video_recorder = OpenCvVideoRecorder(
             camera=self.camera,
@@ -111,6 +115,7 @@ class Container:
             user_repo=self.user_repo,
         )
         self.orchestrator = AgentOrchestrator(self.llm_client)
+        self.attachment_extractor = MultiFormatAttachmentExtractor(self.ocr_engine)
         self.seance_service = SeanceService(
             seance_repo=self.seance_repo,
             classroom_repo=self.classroom_repo,
@@ -119,6 +124,7 @@ class Container:
             orchestrator=self.orchestrator,
             pdf_exporter=self.pdf_exporter,
             video_recorder=self.video_recorder,
+            attachment_extractor=self.attachment_extractor,
         )
         self.read_board_now = ReadBoardNow(
             frame_provider=self.camera,

@@ -5,10 +5,12 @@ import {
   Camera,
   Check,
   Download,
+  FilePlus2,
   FileText,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  Paperclip,
   Plus,
   RefreshCw,
   Send,
@@ -18,6 +20,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import MarkdownMessage from './MarkdownMessage';
 
 export default function TeacherWorkspace({
   currentUser,
@@ -35,6 +38,8 @@ export default function TeacherWorkspace({
   const [newTitle, setNewTitle] = useState('');
   const [promptInput, setPromptInput] = useState('');
   const [chatMode, setChatMode] = useState('agents'); // 'agents' | 'students'
+  const [attachedFile, setAttachedFile] = useState(null);
+  const [addToSummary, setAddToSummary] = useState(false);
   const [sending, setSending] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
   const [wsError, setWsError] = useState(null);
@@ -44,10 +49,14 @@ export default function TeacherWorkspace({
   const [cameraStatus, setCameraStatus] = useState(null);
   const [cameraNoticeDismissed, setCameraNoticeDismissed] = useState(false);
   const [retryingCamera, setRetryingCamera] = useState(false);
+  const [camModeUi, setCamModeUi] = useState('usb_tethering'); // 'usb_tethering' | 'wifi'
+  const [wifiUrlInput, setWifiUrlInput] = useState('');
   const [autoEnabled, setAutoEnabled] = useState(true);
   const [liveState, setLiveState] = useState('watching');
   const [watcherState, setWatcherState] = useState('waiting_camera');
   const [boardText, setBoardText] = useState('');
+  const [boardChunks, setBoardChunks] = useState([]);
+  const [boardViewMode, setBoardViewMode] = useState('structured'); // 'structured' | 'raw'
   const [isReading, setIsReading] = useState(false);
 
   // Video recording state
@@ -55,6 +64,7 @@ export default function TeacherWorkspace({
 
   const messagesEndRef = useRef(null);
   const activeSeanceIdRef = useRef(null);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     activeSeanceIdRef.current = activeSeance?.id ?? null;
@@ -108,7 +118,7 @@ export default function TeacherWorkspace({
         .then((data) => {
           if (!cancelled && data) setCameraStatus(data);
         })
-        .catch(() => {});
+        .catch(() => { });
     };
     fetchCam();
     const initialFollowup = setTimeout(fetchCam, 1800);
@@ -153,8 +163,16 @@ export default function TeacherWorkspace({
           setMessages((prev) =>
             prev.some((m) => m.id === msg.message.id) ? prev : [...prev, msg.message]
           );
+        } else if (
+          msg.type === 'board_structured' &&
+          msg.seance_id === activeSeanceIdRef.current
+        ) {
+          if (msg.board_transcript) setBoardText(msg.board_transcript);
+          if (Array.isArray(msg.chunks)) setBoardChunks(msg.chunks);
         } else if (msg.type === 'agent_message') {
           if (msg.seance_id && msg.seance_id === activeSeanceIdRef.current) {
+            if (msg.board_transcript) setBoardText(msg.board_transcript);
+            if (Array.isArray(msg.board_chunks)) setBoardChunks(msg.board_chunks);
             setMessages((prev) => {
               const next = [...prev];
               for (const part of [msg.command, msg.assistant]) {
@@ -182,13 +200,19 @@ export default function TeacherWorkspace({
       if (!res.ok) throw new Error(data.detail || 'Impossible de charger la séance');
       setActiveSeance(data.seance);
       setMessages(data.messages || []);
-      if (data.seance.board_transcript) {
-        setBoardText(data.seance.board_transcript);
+      setBoardText(data.seance.board_transcript || '');
+      const chunksRes = await fetch(`/api/seances/${seanceId}/board-chunks`, {
+        credentials: 'same-origin',
+      }).catch(() => null);
+      if (chunksRes && chunksRes.ok) {
+        setBoardChunks(await chunksRes.json());
+      } else {
+        setBoardChunks([]);
       }
       await fetch(`/api/seances/${seanceId}/activate`, {
         method: 'POST',
         credentials: 'same-origin',
-      }).catch(() => {});
+      }).catch(() => { });
     } catch (err) {
       setWsError(err.message);
     }
@@ -197,6 +221,8 @@ export default function TeacherWorkspace({
   const handleStartNewSeance = () => {
     setActiveSeance(null);
     setMessages([]);
+    setBoardText('');
+    setBoardChunks([]);
     setNewTitle('');
     setPromptInput('');
     setWsError(null);
@@ -249,6 +275,8 @@ export default function TeacherWorkspace({
         setSeances((prev) => [created, ...prev]);
         setActiveSeance(created);
         setMessages([]);
+        setBoardText('');
+        setBoardChunks([]);
 
         if (promptInput.trim()) {
           const initialMsg = promptInput.trim();
@@ -263,13 +291,18 @@ export default function TeacherWorkspace({
       return;
     }
 
-    // Case 2: Sending chat in active seance
-    if (!promptInput.trim()) return;
+    // Case 2: Sending chat (or file/image attachment) in active seance
+    if (!promptInput.trim() && !(chatMode === 'agents' && attachedFile)) return;
     const text = promptInput.trim();
+    const fileToSend = chatMode === 'agents' ? attachedFile : null;
+    const shouldAddSummary = chatMode === 'agents' ? addToSummary : false;
+
     setPromptInput('');
+    setAttachedFile(null);
+    setAddToSummary(false);
     setSending(true);
     try {
-      await sendChatMessage(activeSeance.id, text);
+      await sendChatMessage(activeSeance.id, text, fileToSend, shouldAddSummary);
     } catch (err) {
       setWsError(err.message);
     } finally {
@@ -277,7 +310,12 @@ export default function TeacherWorkspace({
     }
   };
 
-  const sendChatMessage = async (seanceId, messageText) => {
+  const sendChatMessage = async (
+    seanceId,
+    messageText,
+    fileToSend = null,
+    shouldAddSummary = false
+  ) => {
     if (chatMode === 'students') {
       const res = await fetch(`/api/seances/${seanceId}/discuss`, {
         method: 'POST',
@@ -295,19 +333,39 @@ export default function TeacherWorkspace({
       return;
     }
 
+    const previewLabel = fileToSend
+      ? `${messageText ? `${messageText}\n\n` : ''}📎 Pièce jointe : \`${fileToSend.name}\``
+      : messageText;
     const optimistic = {
       id: `tmp-${Date.now()}`,
       sender: 'teacher',
-      content: messageText,
+      content: previewLabel,
     };
     setMessages((prev) => [...prev, optimistic]);
 
-    const res = await fetch(`/api/seances/${seanceId}/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'same-origin',
-      body: JSON.stringify({ message: messageText }),
-    });
+    let res;
+    if (fileToSend) {
+      const formData = new FormData();
+      formData.append('file', fileToSend);
+      formData.append('message', messageText);
+      formData.append('add_to_summary', shouldAddSummary ? 'true' : 'false');
+      res = await fetch(`/api/seances/${seanceId}/chat-upload`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        body: formData,
+      });
+    } else {
+      res = await fetch(`/api/seances/${seanceId}/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          message: messageText,
+          add_to_summary: shouldAddSummary,
+        }),
+      });
+    }
+
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       setMessages((prev) => prev.filter((m) => m.id !== optimistic.id));
@@ -319,6 +377,9 @@ export default function TeacherWorkspace({
       data.user_message,
       data.assistant_message,
     ]);
+    if (Array.isArray(data.board_chunks)) {
+      setBoardChunks(data.board_chunks);
+    }
     if (data.seance) {
       setActiveSeance(data.seance);
       setSeances((prev) => prev.map((s) => (s.id === data.seance.id ? data.seance : s)));
@@ -439,7 +500,7 @@ export default function TeacherWorkspace({
           .then((data) => {
             if (data) setCameraStatus(data);
           })
-          .catch(() => {})
+          .catch(() => { })
           .finally(() => setRetryingCamera(false));
       }, 1800);
     } catch {
@@ -450,10 +511,10 @@ export default function TeacherWorkspace({
   const isCameraOnline = cameraStatus?.state === 'CONNECTED';
   const showCameraUnavailableBanner = Boolean(
     activeSeance &&
-      !cameraNoticeDismissed &&
-      cameraStatus &&
-      cameraStatus.state !== 'CONNECTED' &&
-      cameraStatus.error_message
+    !cameraNoticeDismissed &&
+    cameraStatus &&
+    cameraStatus.state !== 'CONNECTED' &&
+    cameraStatus.error_message
   );
   const isRecordingHere =
     recordingStatus.recording && activeSeance && recordingStatus.seance_id === activeSeance.id;
@@ -749,10 +810,73 @@ export default function TeacherWorkspace({
                   </div>
                 </div>
                 <div className="board-drawer-text">
-                  <div className="drawer-text-head">Transcription live du tableau</div>
-                  <pre className="drawer-transcript">
-                    {boardText || 'En attente de contenu écrit sur le tableau...'}
-                  </pre>
+                  <div className="drawer-text-head-row">
+                    <span className="drawer-text-head">
+                      Mémoire structurée du tableau (pgvector)
+                    </span>
+                    <div className="board-view-toggle">
+                      <button
+                        type="button"
+                        className={`board-toggle-btn ${boardViewMode === 'structured' ? 'active' : ''}`}
+                        onClick={() => setBoardViewMode('structured')}
+                      >
+                        Structuré ({boardChunks.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={`board-toggle-btn ${boardViewMode === 'raw' ? 'active' : ''}`}
+                        onClick={() => setBoardViewMode('raw')}
+                      >
+                        Texte brut
+                      </button>
+                    </div>
+                  </div>
+
+                  {boardViewMode === 'structured' ? (
+                    boardChunks.length === 0 ? (
+                      <div className="drawer-transcript">
+                        En attente d&apos;extraction du tableau vers la base vectorielle...
+                      </div>
+                    ) : (
+                      <div className="board-chunks-list">
+                        {boardChunks.map((chunk, idx) => (
+                          <div key={chunk.id || idx} className="board-chunk-card">
+                            <div className="board-chunk-head">
+                              <span className="board-chunk-type">{chunk.chunk_type}</span>
+                              <span className="board-chunk-title">{chunk.section_title}</span>
+                              <button
+                                type="button"
+                                className="board-chunk-discuss-btn"
+                                onClick={() => {
+                                  setChatMode('agents');
+                                  setPromptInput(
+                                    `Explique et discute la section « ${chunk.section_title} » du tableau : `
+                                  );
+                                }}
+                                title="Discuter de cette section avec NIMO"
+                              >
+                                Discuter
+                              </button>
+                            </div>
+                            <pre className="board-chunk-body">{chunk.content}</pre>
+                            {chunk.formulas && chunk.formulas.length > 0 && (
+                              <div className="board-chunk-formulas">
+                                {chunk.formulas.map((f, fIdx) => (
+                                  <span key={fIdx} className="board-formula-chip">
+                                    {f}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  ) : (
+                    <pre className="drawer-transcript">
+                      {boardText || 'En attente de contenu écrit sur le tableau...'}
+                    </pre>
+                  )}
                 </div>
               </div>
             )}
@@ -788,7 +912,9 @@ export default function TeacherWorkspace({
                       {m.sender === 'board_command' && (
                         <div className="agent-badge-tag">Ordre détecté sur le tableau</div>
                       )}
-                      <div className="bubble-content">{m.content}</div>
+                      <div className="bubble-content">
+                        <MarkdownMessage content={m.content} />
+                      </div>
                     </div>
                   </div>
                 ))
@@ -798,13 +924,46 @@ export default function TeacherWorkspace({
 
             <div className="chat-bottom-composer-wrap">
               <form onSubmit={handleCreateOrSend} className="composer-card">
+                {chatMode === 'agents' && attachedFile && (
+                  <div className="attachment-preview-row">
+                    <span className="attachment-preview-pill">
+                      <Paperclip size={13} />
+                      <span>{attachedFile.name}</span>
+                      <button
+                        type="button"
+                        className="attachment-remove-btn"
+                        onClick={() => setAttachedFile(null)}
+                        title="Retirer la pièce jointe"
+                      >
+                        <X size={13} />
+                      </button>
+                    </span>
+                  </div>
+                )}
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,.pdf,.txt,.md,.docx,.csv"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const picked = e.target.files?.[0] || null;
+                    setAttachedFile(picked);
+                    e.target.value = '';
+                  }}
+                />
+
                 <textarea
                   className="composer-textarea"
                   rows={2}
                   placeholder={
                     chatMode === 'students'
                       ? 'Envoyer un message directement aux étudiants de la séance...'
-                      : 'Discuter avec NIMO (ou demander la fiche finale)...'
+                      : attachedFile
+                        ? `Consigne pour "${attachedFile.name}" (ou envoyer pour extraire / ajouter)...`
+                        : addToSummary
+                          ? 'Écrivez ce que NIMO doit ajouter au résumé du cours...'
+                          : 'Discuter avec NIMO (ou joindre une image/fichier pour compléter le cours)...'
                   }
                   value={promptInput}
                   onChange={(e) => setPromptInput(e.target.value)}
@@ -831,6 +990,28 @@ export default function TeacherWorkspace({
                     >
                       💬 Répondre aux étudiants
                     </button>
+                    {chatMode === 'agents' && (
+                      <>
+                        <button
+                          type="button"
+                          className={`composer-chip-btn ${attachedFile ? 'active' : ''}`}
+                          onClick={() => fileInputRef.current?.click()}
+                          title="Joindre une image, un PDF, un DOCX ou un fichier texte"
+                        >
+                          <Paperclip size={13} style={{ verticalAlign: 'middle', marginRight: '0.25rem' }} />
+                          Joindre image/fichier
+                        </button>
+                        <button
+                          type="button"
+                          className={`composer-chip-btn ${addToSummary ? 'active' : ''}`}
+                          onClick={() => setAddToSummary((v) => !v)}
+                          title="Intégrer ce message ou cette pièce jointe dans le résumé PDF"
+                        >
+                          <FilePlus2 size={13} style={{ verticalAlign: 'middle', marginRight: '0.25rem' }} />
+                          Ajouter au résumé
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       className={`composer-chip-btn ${showBoardDrawer ? 'active' : ''}`}
@@ -850,7 +1031,7 @@ export default function TeacherWorkspace({
                   <button
                     type="submit"
                     className="composer-send-btn"
-                    disabled={sending || !promptInput.trim()}
+                    disabled={sending || (!promptInput.trim() && !(chatMode === 'agents' && attachedFile))}
                     title="Envoyer"
                   >
                     <ArrowUp size={18} />

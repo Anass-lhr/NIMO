@@ -1,5 +1,6 @@
 """ReportLab PDF exporter for validated student study summaries."""
 
+import re
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -7,7 +8,35 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+_BOLD_ITALIC_RE = re.compile(r"\*\*\*(.+?)\*\*\*")
+_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
+_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)")
+_CODE_RE = re.compile(r"`([^`]+)`")
+_ORDERED_RE = re.compile(r"^(\d+[\.\)])\s+(.*)$")
+
+
+def format_inline_markdown(text: str) -> str:
+    """Escape XML chars then convert inline Markdown (**bold**, *italic*, `code`) for ReportLab."""
+    clean = (text or "").replace("$$", "").replace("$", "")
+    escaped = escape(clean)
+
+    code_tokens: list[str] = []
+
+    def _stash_code(match: re.Match) -> str:
+        idx = len(code_tokens)
+        code_tokens.append(f'<font name="Courier">{match.group(1)}</font>')
+        return f"\x00CODE{idx}\x00"
+
+    escaped = _CODE_RE.sub(_stash_code, escaped)
+    escaped = _BOLD_ITALIC_RE.sub(r"<b><i>\1</i></b>", escaped)
+    escaped = _BOLD_RE.sub(r"<b>\1</b>", escaped)
+    escaped = _ITALIC_RE.sub(r"<i>\1</i>", escaped)
+
+    for idx, snippet in enumerate(code_tokens):
+        escaped = escaped.replace(f"\x00CODE{idx}\x00", snippet)
+    return escaped
 
 
 class ReportLabPdfExporter:
@@ -107,18 +136,34 @@ class ReportLabPdfExporter:
             if not line:
                 story.append(Spacer(1, 2.5 * mm))
                 continue
-            if line == "---":
+            if line in ("---", "***", "___"):
+                story.append(Spacer(1, 2 * mm))
+                story.append(HRFlowable(width="100%", thickness=0.6, color=colors.HexColor("#CBD5E1")))
+                story.append(Spacer(1, 2 * mm))
                 continue
-            if line.startswith("### "):
-                story.append(Paragraph(escape(line[4:].strip()), h2_style))
+            if line.startswith("```"):
+                continue
+            if line.startswith("#### "):
+                story.append(Paragraph(format_inline_markdown(line[5:].strip()), h2_style))
+            elif line.startswith("### "):
+                story.append(Paragraph(format_inline_markdown(line[4:].strip()), h2_style))
             elif line.startswith("## "):
-                story.append(Paragraph(escape(line[3:].strip()), h2_style))
+                story.append(Paragraph(format_inline_markdown(line[3:].strip()), h2_style))
             elif line.startswith("# "):
-                story.append(Paragraph(escape(line[2:].strip()), h1_style))
+                story.append(Paragraph(format_inline_markdown(line[2:].strip()), h1_style))
             elif line.startswith("- ") or line.startswith("* "):
-                story.append(Paragraph(f"• {escape(line[2:].strip())}", bullet_style))
+                story.append(Paragraph(f"• {format_inline_markdown(line[2:].strip())}", bullet_style))
             else:
-                story.append(Paragraph(escape(line), body_style))
+                ordered = _ORDERED_RE.match(line)
+                if ordered:
+                    story.append(
+                        Paragraph(
+                            f"<b>{escape(ordered.group(1))}</b> {format_inline_markdown(ordered.group(2).strip())}",
+                            bullet_style,
+                        )
+                    )
+                else:
+                    story.append(Paragraph(format_inline_markdown(line), body_style))
 
         doc = SimpleDocTemplate(
             str(out_path),

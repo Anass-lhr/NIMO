@@ -7,6 +7,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
+import MarkdownMessage from './MarkdownMessage';
 
 export default function StudentWorkspace({ currentUser, onLogout }) {
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -289,7 +290,9 @@ export default function StudentWorkspace({ currentUser, onLogout }) {
                                   : 'NIMO'}
                           </div>
                         )}
-                        <div className="bubble-content">{m.content}</div>
+                        <div className="bubble-content">
+                          <MarkdownMessage content={m.content} />
+                        </div>
                       </div>
                     </div>
                   );

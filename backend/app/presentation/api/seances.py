@@ -1,5 +1,6 @@
 """Séance, multi-agent chat, video recording, and student PDF summary endpoints."""
 
+import asyncio
 from datetime import datetime
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from app.domain.errors import AuthorizationError, CameraError, LlmError, Validat
 from app.presentation.api.auth import get_current_user, require_roles
 from app.presentation.api.sessions import broadcast_session_event
 from app.presentation.api.video import ensure_camera_started
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -66,8 +67,9 @@ class CreateSeanceRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(..., min_length=1)
+    message: str = ""
     force_summary: bool = False
+    add_to_summary: bool = False
 
 
 class PublishRequest(BaseModel):
@@ -76,6 +78,22 @@ class PublishRequest(BaseModel):
 
 class DiscussionMessageRequest(BaseModel):
     message: str = Field(..., min_length=1)
+
+
+class BoardIngestRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1)
+
+
+class BoardChunkResponse(BaseModel):
+    id: int | None
+    seance_id: int
+    section_title: str
+    chunk_type: str
+    content: str
+    formulas: list[str] = Field(default_factory=list)
+    key_concepts: list[str] = Field(default_factory=list)
+    capture_id: str | None = None
+    created_at: datetime | None = None
 
 
 def _to_seance_response(seance: Seance, cls: Classroom | None) -> SeanceResponse:
@@ -205,10 +223,12 @@ async def chat_with_agents(
             seance_id=seance_id,
             message=body.message,
             force_summary=body.force_summary,
+            add_to_summary=body.add_to_summary,
         )
         _, cls, _ = service.get_seance_detail(seance_id, acting_user=user)
+        chunks = [service._serialize_board_chunk(c) for c in service.list_board_chunks(seance_id, acting_user=user)]
     except ValidationError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=400 if "vide" in str(exc).lower() else 404, detail=str(exc)) from exc
     except LlmError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -217,6 +237,60 @@ async def chat_with_agents(
         "assistant_message": _to_msg_response(assistant_msg),
         "steps": run_res.steps,
         "seance": _to_seance_response(seance, cls),
+        "board_chunks": chunks,
+    }
+
+
+@router.post("/{seance_id}/chat-upload")
+async def chat_with_attachment(
+    seance_id: int,
+    file: UploadFile = File(...),
+    message: str = Form(""),
+    add_to_summary: bool = Form(False),
+    user: User = Depends(require_roles(UserRole.TEACHER, UserRole.ADMINISTRATOR)),
+):
+    """Upload an image or file, vectorize its extracted content, and run the multi-agent chat."""
+    service = get_seance_service()
+    data = await file.read()
+    filename = file.filename or "piece_jointe"
+    content_type = file.content_type or ""
+
+    try:
+        user_msg, assistant_msg, run_res, seance, updated_chunks = await asyncio.to_thread(
+            service.send_chat_with_attachment,
+            seance_id=seance_id,
+            message=message,
+            filename=filename,
+            content_type=content_type,
+            data=data,
+            add_to_summary=add_to_summary,
+        )
+        _, cls, _ = service.get_seance_detail(seance_id, acting_user=user)
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValidationError as exc:
+        status = 404 if "introuvable" in str(exc).lower() else 400
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except LlmError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    serialized_chunks = [service._serialize_board_chunk(c) for c in updated_chunks]
+    broadcast_session_event(
+        {
+            "type": "board_structured",
+            "seance_id": seance_id,
+            "class_id": seance.class_id,
+            "board_transcript": seance.board_transcript,
+            "chunks": serialized_chunks,
+        }
+    )
+    return {
+        "user_message": _to_msg_response(user_msg),
+        "assistant_message": _to_msg_response(assistant_msg),
+        "steps": run_res.steps,
+        "seance": _to_seance_response(seance, cls),
+        "board_chunks": serialized_chunks,
+        "attachment_name": filename,
     }
 
 
@@ -342,6 +416,55 @@ async def stop_seance_recording(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.get("/{seance_id}/board-chunks", response_model=list[BoardChunkResponse])
+async def list_seance_board_chunks(seance_id: int, user: User = Depends(get_current_user)):
+    """List structured whiteboard sections saved in the séance vector memory."""
+    service = get_seance_service()
+    try:
+        items = service.list_board_chunks(seance_id, acting_user=user)
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return [BoardChunkResponse(**service._serialize_board_chunk(it)) for it in items]
+
+
+@router.post("/{seance_id}/board-ingest")
+async def ingest_seance_board(
+    seance_id: int,
+    body: BoardIngestRequest,
+    user: User = Depends(require_roles(UserRole.TEACHER, UserRole.ADMINISTRATOR)),
+):
+    """Manually ingest whiteboard text, structure it, and save chunks into vector memory."""
+    service = get_seance_service()
+    try:
+        cleaned_text, chunks = service.ingest_manual_board(
+            seance_id=seance_id,
+            raw_text=body.raw_text,
+            acting_user=user,
+        )
+        seance, _cls, _msgs = service.get_seance_detail(seance_id, acting_user=user)
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    serialized = [service._serialize_board_chunk(it) for it in chunks]
+    broadcast_session_event(
+        {
+            "type": "board_structured",
+            "seance_id": seance_id,
+            "class_id": seance.class_id,
+            "board_transcript": cleaned_text,
+            "chunks": serialized,
+        }
+    )
+    return {
+        "board_transcript": cleaned_text,
+        "chunks": serialized,
+    }
+
+
 @router.get("/{seance_id}/memory/search")
 async def search_seance_vector_memory(
     seance_id: int,
@@ -369,6 +492,7 @@ async def search_seance_vector_memory(
             "source_type": h.source_type,
             "agent_name": h.agent_name,
             "content": h.content,
+            "metadata": h.metadata,
             "embedding_dim": len(h.embedding),
             "created_at": h.created_at.isoformat() if h.created_at else None,
         }

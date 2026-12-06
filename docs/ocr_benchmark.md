@@ -12,10 +12,10 @@
 
 ## 1. Evaluation Dataset (`data/eval/`)
 
-A 14-image stratified dataset split into **DEV (8 images)** for iterative tuning/ablations and **HELD-OUT TEST (6 images)** reserved strictly for final validation (`never tune on test`). Plain-text ground-truth `.txt` files are stored next to every `.jpg` image in `data/eval/dev/` and `data/eval/test/`, indexed by [manifest.json](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/manifest.json).
+A 14-image stratified dataset split into **DEV (8 images)** for iterative tuning/ablations and **HELD-OUT TEST (6 images)** reserved strictly for final validation (`never tune on test`). Plain-text ground-truth `.txt` files are stored next to every `.jpg` image in `data/eval/dev/` and `data/eval/test/`, indexed by `data/eval/manifest.json`.
 
 ### Normalization Used for CER & WER
-Before computing `jiwer.cer` and `jiwer.wer`, both ground truth and OCR prediction pass through `normalize_eval_text` in [eval_step1.py](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/backend/scripts/eval_step1.py):
+Before computing `jiwer.cer` and `jiwer.wer`, both ground truth and OCR prediction pass through `normalize_eval_text` in [eval_step1.py](../backend/scripts/eval_step1.py):
 - Unicode `NFKC`, lowercase
 - Equivalent symbols unified (`×` -> `x`, `−`/`–` -> `-`, `≈` -> `=`, `’` -> `'`, `→`/`⇒` -> `->`, `÷` -> `/`, `≤` -> `<=`, `≥` -> `>=`, `≠` -> `!=`)
 - Decimal commas unified (`7,87` -> `7.87`)
@@ -25,20 +25,20 @@ Before computing `jiwer.cer` and `jiwer.wer`, both ground truth and OCR predicti
 
 | ID | Split | Category | Resolution | Lighting / Angle | GT Verification |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `01_notebook_dpi` | dev | Notebook handwriting (prose + DPI math) | 1920x1080 | Dim indoor, rotated 270° | `needs_user_review` |
-| `02_wb_rnn_prose` | dev | Whiteboard pure French prose | 1200x1600 | Faint black marker, slight tilt | `agent_checked` |
-| `03_wb_nlp_outline` | dev | Whiteboard NLP outline (green/black) | 1200x1600 | Top-left glare, angled | `needs_user_review` |
-| `04_wb_td06_zscore` | dev | Whiteboard 2-col stats (fractions + prose) | 1599x899 | Ceiling glare, wide angle | `agent_checked` |
-| `05_wb_cnn_memory` | dev | Whiteboard CNN prose + 3x3 diagram | 1600x1200 | Faint ink, straight | `needs_user_review` |
-| `06_wb_pooling` | dev | Whiteboard pooling prose + 5x5/4x4/3x3 matrices | 1600x1200 | Faint blue ink, straight | `agent_checked` |
-| `07_wb_pytorch_code` | dev | Whiteboard PyTorch code + annotations | 1600x1200 | Even, angled right | `agent_checked` |
-| `08_wb_dpi_table` | dev | Whiteboard DPI exercises + table | 1200x1600 | Distant/dim, straight | `needs_user_review` |
-| `09_wb_rotation_closeup` | test | Whiteboard close-up rotation matrix | 1200x1600 | Bright even, close-up | `agent_checked` |
-| `10_wb_outliers_prose` | test | Whiteboard 2-col outlier justifications | 1599x899 | Ceiling glare, wide angle | `agent_checked` |
-| `11_wb_truncated_mean` | test | Whiteboard close-up truncated mean | 1552x1600 | Even, close-up | `agent_checked` |
-| `12_wb_cosine_table` | test | Whiteboard 2-col table + cosine + projector bg | 1600x1200 | Even, straight | `agent_checked` |
-| `13_wb_3col_gamma` | test | Whiteboard 3-col prose + gamma + table | 1600x1200 | Even distant, straight | `needs_user_review` |
-| `14_wb_tfidf_faint` | test | Whiteboard 2-col TF-IDF + projector bg | 1200x1600 | Faint blue ink + glare | `agent_checked` |
+| `01_notebook_dpi` | dev | Notebook handwriting (prose + DPI math) | 1920x1080 | Dim indoor, rotated 270° | `needs_review` |
+| `02_wb_rnn_prose` | dev | Whiteboard pure French prose | 1200x1600 | Faint black marker, slight tilt | `verified` |
+| `03_wb_nlp_outline` | dev | Whiteboard NLP outline (green/black) | 1200x1600 | Top-left glare, angled | `needs_review` |
+| `04_wb_td06_zscore` | dev | Whiteboard 2-col stats (fractions + prose) | 1599x899 | Ceiling glare, wide angle | `verified` |
+| `05_wb_cnn_memory` | dev | Whiteboard CNN prose + 3x3 diagram | 1600x1200 | Faint ink, straight | `needs_review` |
+| `06_wb_pooling` | dev | Whiteboard pooling prose + 5x5/4x4/3x3 matrices | 1600x1200 | Faint blue ink, straight | `verified` |
+| `07_wb_pytorch_code` | dev | Whiteboard PyTorch code + annotations | 1600x1200 | Even, angled right | `verified` |
+| `08_wb_dpi_table` | dev | Whiteboard DPI exercises + table | 1200x1600 | Distant/dim, straight | `needs_review` |
+| `09_wb_rotation_closeup` | test | Whiteboard close-up rotation matrix | 1200x1600 | Bright even, close-up | `verified` |
+| `10_wb_outliers_prose` | test | Whiteboard 2-col outlier justifications | 1599x899 | Ceiling glare, wide angle | `verified` |
+| `11_wb_truncated_mean` | test | Whiteboard close-up truncated mean | 1552x1600 | Even, close-up | `verified` |
+| `12_wb_cosine_table` | test | Whiteboard 2-col table + cosine + projector bg | 1600x1200 | Even, straight | `verified` |
+| `13_wb_3col_gamma` | test | Whiteboard 3-col prose + gamma + table | 1600x1200 | Even distant, straight | `needs_review` |
+| `14_wb_tfidf_faint` | test | Whiteboard 2-col TF-IDF + projector bg | 1200x1600 | Faint blue ink + glare | `verified` |
 
 ---
 
@@ -109,7 +109,7 @@ To isolate **detection failures** from **recognition failures**, we ran `PP-OCRv
 
 2. **Three Secondary Accuracy & Filtering Bugs Observed Visually**:
    - **Single-digit OSD rule kills valid matrix/table entries**: `_is_camera_osd_or_noise` drops any 1-digit string (`len == 1 and isdigit()`), which discarded **6 boxes** in `06_wb_pooling` (`0.97–0.98` conf matrix cells!), **11 boxes** in `12_wb_cosine_table`, and **5 boxes** in `13_wb_3col_gamma`.
-   - **No whiteboard/page ROI cropping**: In `12_wb_cosine_table` and `14_wb_tfidf_faint`, the detector also read the **background projector screen / Zoom chat** (`Mohamed Taha`, `Bouka`, `N-5IADY`) with 0.95–1.00 confidence, polluting the transcription and adding WER insertion errors.
+   - **No whiteboard/page ROI cropping**: In `12_wb_cosine_table` and `14_wb_tfidf_faint`, the detector also read the **background projector screen / Zoom chat** (background chat / participant labels) with 0.95–1.00 confidence, polluting the transcription and adding WER insertion errors.
    - **True detection misses** occur specifically on: (a) the crossed-out 5x5 matrix grid in `06_wb_pooling` (lines drawn directly through digits), (b) faint ink + ceiling glare regions (`10_wb_outliers_prose` box `#14`), and (c) multi-column/fraction vertical fragments merging/interleaving (`04`, `10`).
 
 3. **CPU Latency Bottleneck (70.9s vs <= 15s target)**:
@@ -121,24 +121,24 @@ To isolate **detection failures** from **recognition failures**, we ran `PP-OCRv
 
 Color legend in overlays: **Green** = kept `>= 0.80`, **Orange** = kept `0.50–0.79`, **Red** = dropped `< 0.50` / empty, **Purple** = dropped as `NOISE`.
 
-- [01_notebook_dpi_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/01_notebook_dpi_overlay.jpg)
-- [02_wb_rnn_prose_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/02_wb_rnn_prose_overlay.jpg)
-- [03_wb_nlp_outline_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/03_wb_nlp_outline_overlay.jpg)
-- [04_wb_td06_zscore_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/04_wb_td06_zscore_overlay.jpg)
-- [05_wb_cnn_memory_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/05_wb_cnn_memory_overlay.jpg)
-- [06_wb_pooling_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/06_wb_pooling_overlay.jpg)
-- [07_wb_pytorch_code_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/07_wb_pytorch_code_overlay.jpg)
-- [08_wb_dpi_table_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/08_wb_dpi_table_overlay.jpg)
-- [09_wb_rotation_closeup_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/09_wb_rotation_closeup_overlay.jpg)
-- [10_wb_outliers_prose_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/10_wb_outliers_prose_overlay.jpg)
-- [11_wb_truncated_mean_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/11_wb_truncated_mean_overlay.jpg)
-- [12_wb_cosine_table_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/12_wb_cosine_table_overlay.jpg)
-- [13_wb_3col_gamma_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/13_wb_3col_gamma_overlay.jpg)
-- [14_wb_tfidf_faint_overlay.jpg](file:///c:/Users/ES/Documents/5eme-projer/pfa/nimo/data/eval/overlays/step1_baseline/14_wb_tfidf_faint_overlay.jpg)
+- `data/eval/overlays/step1_baseline/01_notebook_dpi_overlay.jpg`
+- `data/eval/overlays/step1_baseline/02_wb_rnn_prose_overlay.jpg`
+- `data/eval/overlays/step1_baseline/03_wb_nlp_outline_overlay.jpg`
+- `data/eval/overlays/step1_baseline/04_wb_td06_zscore_overlay.jpg`
+- `data/eval/overlays/step1_baseline/05_wb_cnn_memory_overlay.jpg`
+- `data/eval/overlays/step1_baseline/06_wb_pooling_overlay.jpg`
+- `data/eval/overlays/step1_baseline/07_wb_pytorch_code_overlay.jpg`
+- `data/eval/overlays/step1_baseline/08_wb_dpi_table_overlay.jpg`
+- `data/eval/overlays/step1_baseline/09_wb_rotation_closeup_overlay.jpg`
+- `data/eval/overlays/step1_baseline/10_wb_outliers_prose_overlay.jpg`
+- `data/eval/overlays/step1_baseline/11_wb_truncated_mean_overlay.jpg`
+- `data/eval/overlays/step1_baseline/12_wb_cosine_table_overlay.jpg`
+- `data/eval/overlays/step1_baseline/13_wb_3col_gamma_overlay.jpg`
+- `data/eval/overlays/step1_baseline/14_wb_tfidf_faint_overlay.jpg`
 
 ---
 
-## 5. Planned Next Steps (Pending User Approval of Step 1)
+## 5. Planned Next Steps
 
 1. **Step 2 (DEV Split Ablations — Detection & Image Quality + Runtime <= 15s)**:
    - Board/page ROI + perspective deskew (eliminate background projector screens like `12`, `14`)

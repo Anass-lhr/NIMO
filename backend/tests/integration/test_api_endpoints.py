@@ -5,6 +5,8 @@ import json
 import time
 from datetime import date, datetime
 
+import cv2
+import numpy as np
 import pytest
 from app.application.agents.orchestrator import AgentOrchestrator
 from app.application.pipeline.realtime_ocr import RealtimeOcrService
@@ -17,6 +19,7 @@ from app.domain.value_objects.camera import CameraState, CameraStatus
 from app.domain.value_objects.ocr import Confidence, LineKind, OcrLine, OcrResult
 from app.infrastructure.ai.gemini_embeddings import GeminiEmbeddingClient
 from app.infrastructure.auth.security import Hs256TokenService, ScryptPasswordHasher
+from app.infrastructure.files.attachment_extractor import MultiFormatAttachmentExtractor
 from app.infrastructure.pdf.summary_pdf import ReportLabPdfExporter
 from app.infrastructure.persistence.classroom_repository import (
     PgVectorMemoryRepository,
@@ -86,7 +89,10 @@ class MockBoardStream:
 
 
 class MockLlmClient:
+    recorded_prompts: list[str] = []
+
     def generate(self, system_prompt: str, user_prompt: str, temperature: float = 0.2) -> str:
+        MockLlmClient.recorded_prompts.append(user_prompt)
         lower = system_prompt.lower()
         if "styleagent" in lower:
             return json.dumps(
@@ -156,7 +162,7 @@ def setup_api_dependencies(tmp_path):
         first_name="Admin",
         last_name="NIMO",
         email="admin@nimo.edu",
-        password="Admin123!",
+        password="TestPass123!",
         birthdate=date(1990, 1, 1),
         adresse="Administration",
     )
@@ -169,6 +175,7 @@ def setup_api_dependencies(tmp_path):
         orchestrator=AgentOrchestrator(MockLlmClient()),
         pdf_exporter=ReportLabPdfExporter(output_dir=tmp_path / "pdf"),
         video_recorder=MockVideoRecorder(),
+        attachment_extractor=MultiFormatAttachmentExtractor(mock_ocr),
     )
     realtime = RealtimeOcrService(
         board_stream=MockBoardStream(),
@@ -189,7 +196,7 @@ def setup_api_dependencies(tmp_path):
 async def _login_as_admin(client: AsyncClient) -> None:
     res = await client.post(
         "/api/auth/login",
-        json={"identifier": "admin@nimo.edu", "password": "Admin123!"},
+        json={"identifier": "admin@nimo.edu", "password": "TestPass123!"},
     )
     assert res.status_code == 200
 
@@ -836,6 +843,296 @@ async def test_seance_works_without_camera_and_starts_camera_on_demand():
         assert conn_res.status_code == 200
         assert offline_cam.retry_called
         assert conn_res.json()["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_board_extraction_structures_into_vector_db_and_powers_agent_discussion():
+    MockLlmClient.recorded_prompts.clear()
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as admin_client:
+        await _login_as_admin(admin_client)
+        teach = (
+            await admin_client.post(
+                "/api/auth/users",
+                json={
+                    "first_name": "Karim",
+                    "last_name": "Mansouri",
+                    "matricule": "PROF-801",
+                    "email": "karim@ecole.ma",
+                    "password": "password123",
+                    "birthdate": "1983-09-10",
+                    "adresse": "Rabat",
+                    "role": "teacher",
+                },
+            )
+        ).json()
+        cls = (
+            await admin_client.post(
+                "/api/classes",
+                json={
+                    "year": 5,
+                    "specialite": "ai_data",
+                    "group_name": "G1",
+                    "student_ids": [],
+                    "teacher_ids": [teach["id"]],
+                },
+            )
+        ).json()
+
+    async with AsyncClient(transport=transport, base_url="http://test") as teach_client:
+        assert (
+            await teach_client.post(
+                "/api/auth/login",
+                json={"identifier": "PROF-801", "password": "password123"},
+            )
+        ).status_code == 200
+
+        seance_res = await teach_client.post(
+            "/api/seances",
+            json={"class_id": cls["id"], "title": "Optimisation Convexe"},
+        )
+        assert seance_res.status_code == 201
+        seance_id = seance_res.json()["id"]
+
+        # 1. Manual OCR triggers RealtimeOcrService -> SeanceService.on_board_ocr_update -> structured chunks
+        assert (await teach_client.post("/api/sessions/current/ocr-now")).status_code == 200
+
+        # 2. Manual board ingest adds another structured section & deduplicates repeated ingests
+        raw_board = (
+            "Théorème de Gradient\n"
+            "La direction opposée au gradient minimise localement f(x).\n"
+            "x_{k+1} = x_k - eta * grad(f(x_k))"
+        )
+        ing1 = await teach_client.post(
+            f"/api/seances/{seance_id}/board-ingest",
+            json={"raw_text": raw_board},
+        )
+        assert ing1.status_code == 200
+        chunks_1 = ing1.json()["chunks"]
+        count_after_ing1 = len(chunks_1)
+        assert count_after_ing1 >= 2
+
+        # Duplicate ingest must NOT create duplicate chunks in vector DB
+        ing2 = await teach_client.post(
+            f"/api/seances/{seance_id}/board-ingest",
+            json={"raw_text": raw_board},
+        )
+        assert ing2.status_code == 200
+        assert len(ing2.json()["chunks"]) == count_after_ing1
+
+        listed = await teach_client.get(f"/api/seances/{seance_id}/board-chunks")
+        assert listed.status_code == 200
+        listed_data = listed.json()
+        assert len(listed_data) == count_after_ing1
+        assert any(c["section_title"] == "Théorème de Gradient" for c in listed_data)
+        grad_chunk = next(c for c in listed_data if c["section_title"] == "Théorème de Gradient")
+        assert grad_chunk["chunk_type"] in ("definition", "formula")
+        assert any("x_{k+1}" in f for f in grad_chunk["formulas"])
+
+        # 3. Vector search returns chunk metadata
+        search_res = await teach_client.get(
+            f"/api/seances/{seance_id}/memory/search",
+            params={"q": "gradient x_{k+1}"},
+        )
+        assert search_res.status_code == 200
+        assert any(hit.get("metadata", {}).get("section_title") == "Théorème de Gradient" for hit in search_res.json())
+
+        # 4. Discussion with LiveAgent receives structured `[Tableau · ...]` RAG context from vector DB
+        chat_res = await teach_client.post(
+            f"/api/seances/{seance_id}/chat",
+            json={"message": "Explique la formule du Théorème de Gradient"},
+        )
+        assert chat_res.status_code == 200
+        assert MockLlmClient.recorded_prompts
+        last_prompt = MockLlmClient.recorded_prompts[-1]
+        assert "[Tableau ·" in last_prompt
+        assert "Théorème de Gradient" in last_prompt
+
+
+@pytest.mark.asyncio
+async def test_teacher_can_add_to_summary_from_chat_and_upload_file_or_image():
+    MockLlmClient.recorded_prompts.clear()
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as admin_client:
+        await _login_as_admin(admin_client)
+        teach = (
+            await admin_client.post(
+                "/api/auth/users",
+                json={
+                    "first_name": "Salma",
+                    "last_name": "Berrada",
+                    "matricule": "PROF-901",
+                    "email": "salma@ecole.ma",
+                    "password": "password123",
+                    "birthdate": "1986-04-12",
+                    "adresse": "Rabat",
+                    "role": "teacher",
+                },
+            )
+        ).json()
+        cls = (
+            await admin_client.post(
+                "/api/classes",
+                json={
+                    "year": 5,
+                    "specialite": "ai_data",
+                    "group_name": "G1",
+                    "student_ids": [],
+                    "teacher_ids": [teach["id"]],
+                },
+            )
+        ).json()
+
+    async with AsyncClient(transport=transport, base_url="http://test") as teach_client:
+        assert (
+            await teach_client.post(
+                "/api/auth/login",
+                json={"identifier": "PROF-901", "password": "password123"},
+            )
+        ).status_code == 200
+
+        seance_id = (
+            await teach_client.post(
+                "/api/seances",
+                json={"class_id": cls["id"], "title": "CNN Avancé"},
+            )
+        ).json()["id"]
+
+        # 1. Add content to summary directly from chat
+        add_chat = await teach_client.post(
+            f"/api/seances/{seance_id}/chat",
+            json={
+                "message": "Ajoute au résumé : Le padding conserve la dimension spatiale.",
+                "add_to_summary": True,
+            },
+        )
+        assert add_chat.status_code == 200
+        assert add_chat.json()["seance"]["has_pdf"] is True
+        assert any("padding" in c["content"].lower() for c in add_chat.json()["board_chunks"])
+
+        # 2. Upload a text file and merge it into the summary & vector DB
+        txt_bytes = b"Architecture ResNet\nLes connexions residuelles evitent le vanishing gradient."
+        up_txt = await teach_client.post(
+            f"/api/seances/{seance_id}/chat-upload",
+            data={"message": "Ajoute ces notes au résumé", "add_to_summary": "true"},
+            files={"file": ("notes_resnet.txt", txt_bytes, "text/plain")},
+        )
+        assert up_txt.status_code == 200
+        up_txt_data = up_txt.json()
+        assert up_txt_data["attachment_name"] == "notes_resnet.txt"
+        assert up_txt_data["seance"]["has_pdf"] is True
+        assert any("notes_resnet.txt" in c["content"] or "ResNet" in c["content"] for c in up_txt_data["board_chunks"])
+
+        # 3. Upload an image and run OCR -> vector DB -> summary PDF update
+        ok, buf = cv2.imencode(".jpg", np.zeros((48, 48, 3), dtype=np.uint8))
+        assert ok
+        up_img = await teach_client.post(
+            f"/api/seances/{seance_id}/chat-upload",
+            data={"message": "", "add_to_summary": "true"},
+            files={"file": ("tableau_bonus.jpg", buf.tobytes(), "image/jpeg")},
+        )
+        assert up_img.status_code == 200
+        assert up_img.json()["attachment_name"] == "tableau_bonus.jpg"
+        assert any("ANALYSE NUMERIQUE" in c["content"] for c in up_img.json()["board_chunks"])
+
+
+@pytest.mark.asyncio
+async def test_teacher_can_switch_camera_source_usb_and_wifi():
+    class _SwitchableMockCamera:
+        def __init__(self):
+            self.source = "usb_tethering"
+            self.mode = "usb_tethering"
+
+        def start(self) -> None:
+            pass
+
+        def retry_now(self) -> None:
+            pass
+
+        def set_source(self, source: str, fallback_source: str | None = None) -> None:
+            self.source = source
+            self.mode = "usb_tethering" if source == "usb_tethering" else "direct"
+
+        def connection_info(self) -> dict:
+            return {"configured_source": self.source, "mode": self.mode}
+
+        def latest_jpeg(self) -> bytes | None:
+            return None
+
+        def status(self) -> CameraStatus:
+            return CameraStatus(
+                state=CameraState.RECONNECTING,
+                source=self.source,
+                fps=0.0,
+                width=0,
+                height=0,
+                error_message=None,
+            )
+
+    set_frame_provider(_SwitchableMockCamera())
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(transport=transport, base_url="http://test") as admin_client:
+        await _login_as_admin(admin_client)
+        await admin_client.post(
+            "/api/auth/users",
+            json={
+                "first_name": "Youssef",
+                "last_name": "Kettani",
+                "matricule": "PROF-950",
+                "email": "youssef@ecole.ma",
+                "password": "password123",
+                "birthdate": "1984-01-15",
+                "adresse": "Rabat",
+                "role": "teacher",
+            },
+        )
+        await admin_client.post(
+            "/api/auth/users",
+            json={
+                "first_name": "Hiba",
+                "last_name": "Amrani",
+                "matricule": "ETU-950",
+                "email": "hiba@ecole.ma",
+                "password": "password123",
+                "birthdate": "2003-01-15",
+                "adresse": "Rabat",
+                "role": "student",
+            },
+        )
+
+    async with AsyncClient(transport=transport, base_url="http://test") as stu_client:
+        assert (
+            await stu_client.post(
+                "/api/auth/login",
+                json={"identifier": "ETU-950", "password": "password123"},
+            )
+        ).status_code == 200
+        assert (
+            await stu_client.post("/api/video/source", json={"source": "usb_tethering"})
+        ).status_code == 403
+
+    async with AsyncClient(transport=transport, base_url="http://test") as teach_client:
+        assert (
+            await teach_client.post(
+                "/api/auth/login",
+                json={"identifier": "PROF-950", "password": "password123"},
+            )
+        ).status_code == 200
+
+        st0 = await teach_client.get("/api/video/status")
+        assert st0.status_code == 200
+        assert st0.json()["mode"] == "usb_tethering"
+
+        sw = await teach_client.post(
+            "/api/video/source",
+            json={"source": "http://127.0.0.1:8080/video"},
+        )
+        assert sw.status_code == 200
+        assert sw.json()["configured_source"] == "http://127.0.0.1:8080/video"
+        assert sw.json()["mode"] == "direct"
 
 
 @pytest.mark.asyncio

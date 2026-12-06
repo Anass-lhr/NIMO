@@ -35,3 +35,15 @@ class VideoRecorder(Protocol):
     def start_recording(self, seance_id: int) -> str: ...
     def stop_recording(self) -> str | None: ...
     def status(self) -> dict[str, Any]: ...
+
+
+class AttachmentExtractor(Protocol):
+    """Port for extracting text and optional OCR lines from uploaded images or files."""
+
+    def extract(
+        self,
+        *,
+        filename: str,
+        content_type: str,
+        data: bytes,
+    ) -> tuple[str, list[Any] | None]: ...

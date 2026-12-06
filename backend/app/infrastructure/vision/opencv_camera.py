@@ -5,12 +5,16 @@ import socket
 import threading
 import time
 from datetime import datetime
+from typing import Any
 from urllib.parse import urlparse
 
 import cv2
 from app.domain.value_objects.camera import CameraState, CameraStatus
+from app.infrastructure.vision.usb_tethering import build_usb_camera_candidates
 
 logger = logging.getLogger(__name__)
+
+_USB_MODES = {"usb_tethering", "usb", "auto"}
 
 
 class OpenCvCamera:
@@ -22,12 +26,25 @@ class OpenCvCamera:
 
     def __init__(
         self,
-        source: str | int = 0,
+        source: str | int = "usb_tethering",
         target_fps: int = 30,
         reconnect_delay_s: float = 2.0,
         max_reconnect_delay_s: float = 10.0,
+        fallback_source: str | None = None,
+        usb_port: int = 8080,
+        usb_path: str = "/video",
     ):
         self._source = source
+        self._configured_source: str = str(source)
+        self._fallback_source: str | None = (fallback_source or "").strip() or None
+        self._usb_port = int(usb_port)
+        self._usb_path = usb_path or "/video"
+        self._resolved_source: str = str(source)
+        self._connection_mode: str = (
+            "usb_tethering" if str(source).strip().lower() in _USB_MODES else "direct"
+        )
+        self._source_generation: int = 0
+
         self._target_fps = target_fps
         self._reconnect_delay_s = reconnect_delay_s
         self._max_reconnect_delay_s = max_reconnect_delay_s
@@ -96,12 +113,43 @@ class OpenCvCamera:
                 return self._latest_bgr.copy()
             return None
 
+    def set_source(self, source: str, fallback_source: str | None = None) -> None:
+        """Switch active camera source (e.g. 'usb_tethering' vs Wi-Fi URL) and reconnect."""
+        clean_src = str(source or "").strip() or "usb_tethering"
+        with self._lock:
+            self._source = clean_src
+            self._configured_source = clean_src
+            if fallback_source is not None:
+                self._fallback_source = fallback_source.strip() or None
+            self._connection_mode = (
+                "usb_tethering" if clean_src.lower() in _USB_MODES else "direct"
+            )
+            self._resolved_source = clean_src
+            self._source_generation += 1
+            self._error_message = None
+            running = self._running
+            self._wake_event.set()
+        if not running:
+            self.start()
+
+    def connection_info(self) -> dict[str, Any]:
+        """Return configured camera mode, fallback source, and active resolved target."""
+        with self._lock:
+            return {
+                "configured_source": self._configured_source,
+                "resolved_source": self._resolved_source,
+                "fallback_source": self._fallback_source,
+                "mode": self._connection_mode,
+                "usb_port": self._usb_port,
+                "usb_path": self._usb_path,
+            }
+
     def status(self) -> CameraStatus:
         """Return current camera health and connectivity status."""
         with self._lock:
             return CameraStatus(
                 state=self._state,
-                source=str(self._source),
+                source=self._resolved_source,
                 fps=self._fps,
                 width=self._width,
                 height=self._height,
@@ -109,8 +157,8 @@ class OpenCvCamera:
                 error_message=self._error_message,
             )
 
-    def _is_network_source_reachable(self, src: str) -> bool:
-        """Fast TCP reachability check so offline IP cameras fail in <=1.5s instead of blocking."""
+    def _is_network_source_reachable(self, src: str, timeout_s: float | None = None) -> bool:
+        """Fast TCP reachability check so offline IP cameras fail fast instead of blocking."""
         lower = src.lower()
         if not lower.startswith(("http://", "https://", "rtsp://")):
             return True
@@ -120,14 +168,15 @@ class OpenCvCamera:
             return False
         default_port = 443 if parsed.scheme.lower() == "https" else 554 if parsed.scheme.lower() == "rtsp" else 80
         port = parsed.port or default_port
+        wait_s = self._connect_timeout_s if timeout_s is None else float(timeout_s)
         try:
-            with socket.create_connection((host, port), timeout=self._connect_timeout_s):
+            with socket.create_connection((host, port), timeout=wait_s):
                 return True
         except OSError:
             return False
 
-    def _open_capture(self) -> cv2.VideoCapture | None:
-        src = self._source
+    def _try_open_single(self, raw_src: str | int, timeout_s: float | None = None) -> cv2.VideoCapture | None:
+        src: str | int = raw_src
         if isinstance(src, str) and src.isdigit():
             src = int(src)
 
@@ -136,7 +185,7 @@ class OpenCvCamera:
             if not cap.isOpened():
                 cap = cv2.VideoCapture(src)
         else:
-            if not self._is_network_source_reachable(src):
+            if not self._is_network_source_reachable(src, timeout_s=timeout_s):
                 return None
             cap = cv2.VideoCapture(src)
 
@@ -145,23 +194,63 @@ class OpenCvCamera:
             return cap
         return None
 
+    def _open_capture(self) -> tuple[cv2.VideoCapture | None, str, str]:
+        with self._lock:
+            src = self._source
+            fallback = self._fallback_source
+            usb_port = self._usb_port
+            usb_path = self._usb_path
+
+        src_str = str(src).strip()
+        if src_str.lower() in _USB_MODES:
+            for url, mode in build_usb_camera_candidates(port=usb_port, path=usb_path):
+                wait_s = 0.3 if mode == "adb_usb" else 1.0
+                cap = self._try_open_single(url, timeout_s=wait_s)
+                if cap is not None:
+                    return cap, url, mode
+
+            if fallback:
+                cap = self._try_open_single(fallback, timeout_s=self._connect_timeout_s)
+                if cap is not None:
+                    return cap, fallback, "wifi_fallback"
+
+            return None, "usb_tethering", "usb_tethering"
+
+        cap = self._try_open_single(src, timeout_s=self._connect_timeout_s)
+        mode = "usb_cam" if (isinstance(src, int) or src_str.isdigit()) else "wifi"
+        return cap, src_str, mode
+
     def _capture_loop(self) -> None:
         backoff = self._reconnect_delay_s
         had_failure = False
 
         while self._running:
-            logger.info(f"Attempting to open camera: {self._source}")
-            cap = self._open_capture()
+            with self._lock:
+                gen = self._source_generation
+                src_label = str(self._source)
+
+            logger.info("Attempting to open camera (configured=%s)", src_label)
+            cap, resolved_src, mode = self._open_capture()
+
+            with self._lock:
+                self._resolved_source = resolved_src
+                self._connection_mode = mode
 
             if cap is None:
                 with self._lock:
                     self._state = CameraState.RECONNECTING
-                    self._error_message = f"Caméra non disponible ({self._source})"
+                    if mode == "usb_tethering":
+                        self._error_message = (
+                            "Caméra USB non détectée — branchez le téléphone par câble USB, "
+                            "activez « Partage de connexion USB » et démarrez le serveur caméra."
+                        )
+                    else:
+                        self._error_message = f"Caméra non disponible ({resolved_src})"
                 if not had_failure:
-                    logger.warning("Camera unavailable (%s). Retrying in background...", self._source)
+                    logger.warning("Camera unavailable (%s). Retrying in background...", resolved_src)
                     had_failure = True
                 else:
-                    logger.debug("Camera still unavailable (%s). Retrying in %.1fs...", self._source, backoff)
+                    logger.debug("Camera still unavailable (%s). Retrying in %.1fs...", resolved_src, backoff)
                 self._wake_event.wait(timeout=backoff)
                 self._wake_event.clear()
                 backoff = min(backoff * 1.5, self._max_reconnect_delay_s)
@@ -175,10 +264,13 @@ class OpenCvCamera:
                 self._width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
                 self._height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 self._error_message = None
-            logger.info(f"Camera connected successfully ({self._width}x{self._height})")
+            logger.info("Camera connected successfully via %s: %s (%dx%d)", mode, resolved_src, self._width, self._height)
 
             frame_times = []
             while self._running:
+                with self._lock:
+                    if self._source_generation != gen:
+                        break
                 t0 = time.perf_counter()
                 ret, frame = cap.read()
 
@@ -212,6 +304,6 @@ class OpenCvCamera:
             with self._lock:
                 if self._running:
                     self._state = CameraState.RECONNECTING
-                    self._error_message = f"Caméra déconnectée ({self._source}). Reconnexion..."
+                    self._error_message = f"Caméra déconnectée ({resolved_src}). Reconnexion..."
             self._wake_event.wait(timeout=1.0)
             self._wake_event.clear()

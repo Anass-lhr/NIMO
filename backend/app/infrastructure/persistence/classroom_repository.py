@@ -223,15 +223,6 @@ class SqlSeanceRepository:
             session.refresh(row)
             return self._to_domain_seance(row)
 
-    def delete(self, seance_id: int) -> bool:
-        with self._session_factory() as session:
-            row = session.get(SeanceORM, seance_id)
-            if row is None:
-                return False
-            session.delete(row)
-            session.commit()
-            return True
-
 
 class PgVectorMemoryRepository:
     """Implements VectorMemoryRepository using pgvector (native on Postgres, cosine fallback otherwise)."""
@@ -248,7 +239,8 @@ class PgVectorMemoryRepository:
             source_type=row.source_type,
             agent_name=row.agent_name,
             content=row.content,
-            embedding=[float(v) for v in (row.embedding or [])],
+            embedding=[] if row.embedding is None else [float(v) for v in row.embedding],
+            metadata=dict(row.metadata_json or {}),
             created_at=row.created_at,
         )
 
@@ -259,6 +251,7 @@ class PgVectorMemoryRepository:
             source_type=item.source_type,
             agent_name=item.agent_name,
             content=item.content,
+            metadata_json=dict(item.metadata or {}),
             embedding=[float(v) for v in item.embedding],
         )
         with self._session_factory() as session:

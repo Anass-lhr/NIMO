@@ -37,7 +37,7 @@ class RealtimeOcrService:
         ocr_engine: OcrEngine,
         auto_enabled: bool = True,
         error_backoff_s: float = 2.0,
-        on_ocr_callback: Callable[[str], dict[str, Any] | None] | None = None,
+        on_ocr_callback: Callable[..., dict[str, Any] | None] | None = None,
     ):
         self._board_stream = board_stream
         self._ocr_engine = ocr_engine
@@ -54,18 +54,21 @@ class RealtimeOcrService:
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
 
     def set_on_ocr_callback(
-        self, callback: Callable[[str], dict[str, Any] | None] | None
+        self, callback: Callable[..., dict[str, Any] | None] | None
     ) -> None:
         with self._lock:
             self._on_ocr_callback = callback
 
-    def _invoke_ocr_callback(self, raw_text: str) -> None:
+    def _invoke_ocr_callback(self, dto: OcrResultDTO) -> None:
         with self._lock:
             cb = self._on_ocr_callback
         if cb is None:
             return
         try:
-            event = cb(raw_text)
+            try:
+                event = cb(dto.raw_text, dto.lines)
+            except TypeError:
+                event = cb(dto.raw_text)
             if isinstance(event, dict):
                 self._broadcast(event)
         except Exception as exc:
@@ -144,7 +147,7 @@ class RealtimeOcrService:
                 "data": self._serialize_result(result),
             }
         )
-        self._invoke_ocr_callback(result.raw_text)
+        self._invoke_ocr_callback(result)
 
     def get_state_snapshot(self) -> dict[str, Any]:
         """Return current realtime pipeline state and latest result."""
@@ -272,7 +275,7 @@ class RealtimeOcrService:
                     }
                 )
                 self._broadcast_status()
-                self._invoke_ocr_callback(dto.raw_text)
+                self._invoke_ocr_callback(dto)
 
             except Exception as e:
                 logger.warning("Auto OCR pass failed: %s", e)

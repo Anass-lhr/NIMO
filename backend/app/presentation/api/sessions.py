@@ -115,7 +115,7 @@ async def stream_session_events(
     def _student_is_allowed(event: dict) -> bool:
         if user.role != UserRole.STUDENT:
             return True
-        if event.get("type") not in ("seance_message", "agent_message"):
+        if event.get("type") not in ("seance_message", "agent_message", "board_structured"):
             return True
         class_id = event.get("class_id")
         if class_id is None or user.id is None:

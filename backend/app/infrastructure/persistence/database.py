@@ -33,7 +33,8 @@ class FlexibleVector(TypeDecorator):
     """Stores embeddings as native pgvector `vector(dim)` when available on PostgreSQL, or JSON."""
 
     impl = JSON
-    cache_ok = True
+    cache_ok = False
+    comparator_factory = Vector.comparator_factory
 
     def __init__(self, dim: int = 768):
         super().__init__()
@@ -120,6 +121,7 @@ class SeanceVectorMemoryORM(Base):
     source_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     agent_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     embedding: Mapped[list[float]] = mapped_column(FlexibleVector(768), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=datetime.now)
 
@@ -200,10 +202,43 @@ def create_session_factory(database_url: str) -> sessionmaker[Session]:
                     "teacher_ids JSON NOT NULL DEFAULT '[]'::json"
                 )
             )
+            conn.execute(
+                text(
+                    "ALTER TABLE IF EXISTS seance_vector_memory ADD COLUMN IF NOT EXISTS "
+                    "metadata_json JSON NOT NULL DEFAULT '{}'::json"
+                )
+            )
 
         _PGVECTOR_AVAILABLE = pgvector_enabled
 
     Base.metadata.create_all(engine)
+
+    if is_postgres and pgvector_enabled:
+        with engine.begin() as conn:
+            emb_type = conn.execute(
+                text(
+                    "SELECT data_type FROM information_schema.columns "
+                    "WHERE table_name = 'seance_vector_memory' AND column_name = 'embedding'"
+                )
+            ).scalar()
+            if emb_type in ("json", "jsonb"):
+                conn.execute(
+                    text(
+                        "ALTER TABLE seance_vector_memory "
+                        "ALTER COLUMN embedding TYPE vector(768) "
+                        "USING (embedding::text)::vector"
+                    )
+                )
+                logger.info("Converted existing JSON embeddings to native pgvector vector(768).")
+                emb_type = "USER-DEFINED"
+            if emb_type == "USER-DEFINED":
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_seance_vector_memory_embedding_hnsw "
+                        "ON seance_vector_memory USING hnsw (embedding vector_cosine_ops)"
+                    )
+                )
+
     sf = sessionmaker(bind=engine, expire_on_commit=False)
     sf.pgvector_enabled = pgvector_enabled  # type: ignore[attr-defined]
     return sf

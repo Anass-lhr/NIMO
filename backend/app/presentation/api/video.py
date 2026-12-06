@@ -8,6 +8,7 @@ from app.domain.value_objects.camera import CameraState
 from app.presentation.api.auth import get_current_user, require_roles
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
 router = APIRouter(prefix="/api/video", tags=["video"])
 
@@ -36,10 +37,18 @@ def ensure_camera_started(retry: bool = False) -> None:
         _frame_provider.start()
 
 
-def _serialize_status(status) -> dict:
+class CameraSourceRequest(BaseModel):
+    source: str = Field(..., min_length=1)
+    fallback_source: str | None = None
+
+
+def _serialize_status(status, provider: LiveFrameProvider | None = None) -> dict:
+    info = provider.connection_info() if provider is not None and hasattr(provider, "connection_info") else {}
     return {
         "state": status.state,
         "source": status.source,
+        "mode": info.get("mode", "direct"),
+        "configured_source": info.get("configured_source", status.source),
         "fps": round(status.fps, 1),
         "width": status.width,
         "height": status.height,
@@ -87,11 +96,25 @@ async def connect_camera(
     """Start camera capture or trigger an immediate reconnect check."""
     provider = get_frame_provider()
     ensure_camera_started(retry=True)
-    return _serialize_status(provider.status())
+    return _serialize_status(provider.status(), provider)
+
+
+@router.post("/source")
+async def switch_camera_source(
+    body: CameraSourceRequest,
+    _user: User = Depends(require_roles(UserRole.TEACHER, UserRole.ADMINISTRATOR)),
+):
+    """Switch active camera source (e.g. 'usb_tethering' or Wi-Fi/URL) and reconnect."""
+    provider = get_frame_provider()
+    if hasattr(provider, "set_source"):
+        provider.set_source(body.source, fallback_source=body.fallback_source)
+    else:
+        ensure_camera_started(retry=True)
+    return _serialize_status(provider.status(), provider)
 
 
 @router.get("/status")
 async def camera_status(_user: User = Depends(get_current_user)):
     """Return camera connectivity status, resolution, and live FPS."""
     provider = get_frame_provider()
-    return _serialize_status(provider.status())
+    return _serialize_status(provider.status(), provider)

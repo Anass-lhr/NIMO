@@ -15,6 +15,7 @@ from app.domain.value_objects.ocr import Confidence, LineKind, OcrLine, OcrResul
 from app.infrastructure.ocr.vision_llm_ocr import VisionLlmOcr
 from app.infrastructure.vision.board_stream import OpenCvBoardStream
 from app.infrastructure.vision.opencv_camera import OpenCvCamera
+from app.infrastructure.vision.usb_tethering import parse_ipconfig_usb_gateways
 
 
 class _StubCamera:
@@ -287,3 +288,61 @@ def test_opencv_camera_starts_stopped_and_fails_fast_when_unreachable():
 
     assert elapsed < 1.5
     assert cam.status().state == CameraState.STOPPED
+
+
+def test_parse_ipconfig_detects_usb_tethering_gateway_fr_and_en():
+    sample_fr = """
+Carte réseau sans fil Wi-Fi :
+   Description. . . . . . . . . . . . . . : Qualcomm QCA61x4A 802.11ac Wireless Adapter
+   Adresse IPv4. . . . . . . . . . . . . .: 192.168.1.100(préféré)
+   Passerelle par défaut. . . . . . . . . : 192.168.1.1
+
+Carte Ethernet Ethernet 3 :
+   Description. . . . . . . . . . . . . . : Remote NDIS based Internet Sharing Device
+   Adresse IPv4. . . . . . . . . . . . . .: 192.168.42.10(préféré)
+   Passerelle par défaut. . . . . . . . . : 192.168.42.129
+"""
+    sample_en = """
+Ethernet adapter VMware Network Adapter VMnet8:
+   Description . . . . . . . . . . . : VMware Virtual Ethernet Adapter for VMnet8
+   IPv4 Address. . . . . . . . . . . : 192.168.47.1
+   Default Gateway . . . . . . . . . : 192.168.47.2
+
+Ethernet adapter Ethernet 4:
+   Description . . . . . . . . . . . : Android USB Ethernet/RNDIS Gadget
+   IPv4 Address. . . . . . . . . . . : 192.168.120.5(Preferred)
+   Default Gateway . . . . . . . . . : 192.168.120.1
+"""
+    assert parse_ipconfig_usb_gateways(sample_fr) == ["192.168.42.129"]
+    assert parse_ipconfig_usb_gateways(sample_en) == ["192.168.120.1"]
+
+
+def test_opencv_camera_usb_tethering_fails_fast_and_switches_source():
+    import time
+
+    with patch(
+        "app.infrastructure.vision.usb_tethering.detect_usb_tethering_gateways",
+        return_value=[],
+    ), patch.object(OpenCvCamera, "_is_network_source_reachable", return_value=False):
+        cam = OpenCvCamera(source="usb_tethering", reconnect_delay_s=5.0)
+        assert cam.connection_info()["mode"] == "usb_tethering"
+
+        cam.start()
+        try:
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                st = cam.status()
+                if st.error_message:
+                    break
+                time.sleep(0.05)
+
+            st = cam.status()
+            assert st.state == CameraState.RECONNECTING
+            assert "USB" in (st.error_message or "")
+
+            cam.set_source("http://127.0.0.1:1/video")
+            info = cam.connection_info()
+            assert info["configured_source"] == "http://127.0.0.1:1/video"
+            assert info["mode"] == "direct"
+        finally:
+            cam.stop()

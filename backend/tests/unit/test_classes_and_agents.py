@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 from app.application.agents.orchestrator import AgentOrchestrator
+from app.application.dto import OcrLineDTO
+from app.application.pipeline.board_structurer import BoardStructurer
 from app.application.use_cases.auth_service import AuthService
 from app.application.use_cases.classroom_service import ClassroomService
 from app.domain.entities.classroom import Classroom, Specialite
@@ -14,7 +16,7 @@ from app.domain.entities.user import UserRole
 from app.domain.errors import ValidationError
 from app.infrastructure.ai.gemini_embeddings import EMBEDDING_DIM, GeminiEmbeddingClient
 from app.infrastructure.auth.security import Hs256TokenService, ScryptPasswordHasher
-from app.infrastructure.pdf.summary_pdf import ReportLabPdfExporter
+from app.infrastructure.pdf.summary_pdf import ReportLabPdfExporter, format_inline_markdown
 from app.infrastructure.persistence.classroom_repository import (
     PgVectorMemoryRepository,
     SqlClassroomRepository,
@@ -232,10 +234,16 @@ def test_vector_memory_repository_and_semantic_search(tmp_path):
 
     texts = [
         ("board_extract", "Réseaux de neurones convolutifs CNN et couche de pooling 2x2"),
+        ("board_chunk", "### Réseaux CNN\nCouche de pooling 2x2"),
         ("board_extract", "Chiffrement asymétrique RSA avec clés publique et privée"),
         ("agent_reply", "Le pooling réduit la taille spatiale des cartes de caractéristiques CNN."),
     ]
     for source_type, txt in texts:
+        meta = (
+            {"section_title": "Réseaux CNN", "chunk_type": "section", "formulas": ["P = max(X)"]}
+            if source_type == "board_chunk"
+            else {}
+        )
         vec_repo.add(
             VectorMemoryItem(
                 id=None,
@@ -245,6 +253,7 @@ def test_vector_memory_repository_and_semantic_search(tmp_path):
                 content=txt,
                 embedding=emb.embed(txt),
                 agent_name="live_agent" if source_type == "agent_reply" else None,
+                metadata=meta,
             )
         )
 
@@ -255,6 +264,75 @@ def test_vector_memory_repository_and_semantic_search(tmp_path):
     )
     assert len(hits) == 2
     assert any("pooling" in h.content.lower() for h in hits)
+
+    chunk_hits = vec_repo.search_similar(
+        seance_id=seance.id,
+        query_embedding=emb.embed("pooling CNN"),
+        top_k=2,
+        source_types=["board_chunk"],
+    )
+    assert len(chunk_hits) == 1
+    assert chunk_hits[0].metadata["section_title"] == "Réseaux CNN"
+    assert chunk_hits[0].metadata["formulas"] == ["P = max(X)"]
+
     latest_board = vec_repo.latest_by_source(seance.id, "board_extract")
     assert latest_board is not None
     assert "RSA" in latest_board.content
+
+
+def test_board_structurer_extracts_sections_formulas_and_types():
+    lines = [
+        OcrLineDTO(text="CHAPITRE 2 : DESCENTE DE GRADIENT", order_index=0, kind="title", confidence="high"),
+        OcrLineDTO(text="Objectif : minimiser la fonction de perte J(theta).", order_index=1, kind="text", confidence="high"),
+        OcrLineDTO(text="theta = theta - alpha * grad(J)", order_index=2, kind="formula", confidence="high"),
+        OcrLineDTO(text="Exercice 1 : Calculer le pas optimal", order_index=3, kind="title", confidence="high"),
+        OcrLineDTO(text="Comparer alpha = 0.1 et alpha = 0.01 sur 5 itérations.", order_index=4, kind="text", confidence="high"),
+        OcrLineDTO(text="NIMO: explique l'exercice 1", order_index=5, kind="text", confidence="high"),
+    ]
+    capture = BoardStructurer.structure(
+        "\n".join(l.text for l in lines),
+        lines=lines,
+    )
+
+    assert len(capture.chunks) == 2
+    assert capture.chunks[0].title == "CHAPITRE 2 : DESCENTE DE GRADIENT"
+    assert capture.chunks[0].chunk_type == "formula"
+    assert "theta = theta - alpha * grad(J)" in capture.chunks[0].formulas
+    assert "alpha" in capture.chunks[0].key_concepts or "descente" in [c.lower() for c in capture.chunks[0].key_concepts]
+    assert "NIMO:" not in capture.cleaned_markdown
+
+    assert capture.chunks[1].title == "Exercice 1 : Calculer le pas optimal"
+    assert capture.chunks[1].chunk_type == "exercise"
+
+
+def test_format_inline_markdown_compiles_bold_italic_code_and_escapes_xml():
+    raw = "**Fiche de cours** avec *emphase*, `x < 5 & y > 2` et $f(x) = x^2$."
+    rendered = format_inline_markdown(raw)
+    assert "**" not in rendered
+    assert "<b>Fiche de cours</b>" in rendered
+    assert "<i>emphase</i>" in rendered
+    assert '<font name="Courier">x &lt; 5 &amp; y &gt; 2</font>' in rendered
+    assert "$" not in rendered
+
+
+def test_orchestrator_add_to_summary_merges_existing_summary():
+    llm = _StubLlmClient()
+    orchestrator = AgentOrchestrator(llm)
+
+    res = orchestrator.handle_message(
+        message="Ajoute au résumé : le stride réduit la taille de sortie",
+        board_transcript="CNN : Convolution",
+        class_label="5ème année — AI & Data (G1)",
+        year=5,
+        specialite="ai_data",
+        history=[],
+        existing_summary="# Cours CNN\n## 1. Bases\n- Convolution",
+        extra_source_context="Le stride S divise la résolution par S.",
+    )
+    assert res.agent_name == "orchestrator (summary -> style -> qa)"
+    assert res.summary_markdown is not None
+    # SummaryAgent received existing_summary and QA received extra_source_context
+    summary_prompt = llm.calls[0][1]
+    qa_prompt = llm.calls[2][1]
+    assert "# Cours CNN" in summary_prompt
+    assert "Le stride S divise la résolution par S." in qa_prompt

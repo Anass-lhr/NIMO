@@ -5,7 +5,7 @@ measures capture frame rate, read latency, resolution, and saves a test snapshot
 
 Usage:
     python backend/scripts/camera_probe.py --source 0
-    python backend/scripts/camera_probe.py --source http://192.168.1.50:8080/video
+    python backend/scripts/camera_probe.py --source http://<camera-ip>:8080/video
 """
 
 import argparse
