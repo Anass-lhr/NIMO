@@ -1,13 +1,9 @@
 # NIMO — Intelligent Multimodal Classroom Assistant
 
-> **Project:** Conception et développement d'un assistant pédagogique intelligent multimodal  
-> **Course:** PFA 5IAD G2 — EMSI  
-> **Architecture:** Modular Monolith (FastAPI + Clean Architecture + React)
 
----
 
 ## 1. Overview
-NIMO is a multimodal classroom assistant that monitors a physical whiteboard through a camera, digitizes teacher notes in near-real-time without per-frame OCR waste, isolates written instructions (`NIMO: résume`, `NIMO: pdf`, `NIMO: explique ...`), and provides on-screen and spoken responses.
+NIMO is a multimodal classroom assistant that monitors a physical whiteboard through a camera, digitizes teacher notes in near-real-time without per-frame OCR waste, isolates written instructions.
 
 ---
 
